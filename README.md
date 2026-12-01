@@ -85,3 +85,7 @@ Licenza **MIT**: vedi [LICENSE](LICENSE). Attribuzioni e riconoscimenti: [THIRD_
 ---
 
 *ChatGuard Local è un'applicazione indipendente: non è sviluppata, patrocinata o approvata da OpenAI o Brave.*
+
+### Recupero file generati (in verifica)
+
+I link sandbox dei messaggi dell'assistente sono risolti tramite conversazione, messaggio e percorso. I file recuperati vengono conservati anche nella cache locale dell'estensione, separata per conversazione, per poterli includere negli snapshot successivi quando i link scadono. La cache si elimina rimuovendo i dati dell'estensione; nessun upload esterno o download del browser. I file già scaduti o rimossi dal servizio potrebbero restare irrecuperabili; il report li segnala come mancanti. I backup parziali vengono ritentati periodicamente (15 minuti a cronologia invariata) o manualmente. Il trasferimento diretto senza URL firmato è limitato a 4 MiB per file e a 16 MiB di dati codificati per richiesta; resta il limite ZIP esistente. La cache può occupare spazio aggiuntivo sul profilo del browser.

@@ -182,11 +182,27 @@
         }
       }
       walk(msg.content)
-      // sandbox links are references to runtime files, not downloadable backend file IDs.
-      // Record them explicitly instead of claiming they have been backed up.
-      const text=toContentText(msg.content)
-      for(const match of text.matchAll(/sandbox:\/mnt\/data\/[^\s)\]"'>]+/g)) {
-        unknownLinks.push({messageId,timestamp,link:match[0],reason:'File temporaneo senza ID scaricabile dalla cronologia'})
+      // Only assistant deliverables, not shell code or tool logs mentioning a path.
+      // The interpreter route identifies a file by conversation + message + path.
+      if (msg.author?.role==='assistant' && (!msg.content?.content_type ||
+          ['text','multimodal_text'].includes(msg.content.content_type))) {
+        const text=toContentText(msg.content)
+        for(const match of text.matchAll(/sandbox:\/+mnt\/data\/[^\s)\]"'<>]+/g)) {
+          const link=match[0]
+          let sandboxPath
+          try { sandboxPath=decodeURIComponent(link.replace(/^sandbox:\/+mnt\/data\//,'/mnt/data/')) }
+          catch (_) { unknownLinks.push({messageId,timestamp,link,reason:'Percorso temporaneo non valido'});continue }
+          const parts=sandboxPath.slice('/mnt/data/'.length).split('/')
+          if(parts.some(p=>!p||p==='.'||p==='..'||/[\x00-\x1f\\]/.test(p))) {
+            unknownLinks.push({messageId,timestamp,link,reason:'Percorso temporaneo non valido'});continue
+          }
+          // Keep the full identity for caching; do not merge same-named files from different turns.
+          const id='sandbox:'+messageId+':'+sandboxPath
+          if(!assets.has(id)) assets.set(id,{id,name:parts.at(-1),mime:'',kind:'sandbox',
+            sandboxPath,messageId,messageIds:[messageId],references:[]})
+          const item=assets.get(id)
+          if(!item.references.length)item.references.push({nodeId,messageId,timestamp,role:'assistant',kind:'sandbox',link})
+        }
       }
     }
     return {assets:Array.from(assets.values()),unknownLinks}
@@ -234,6 +250,12 @@
       'application/vnd.openxmlformats-officedocument.presentationml.presentation':'.pptx'}
     const raw=safeFilename(asset.name||'allegato',80)
     const extension=/\.[a-zA-Z0-9]{1,8}$/.test(raw)?'':(extByMime[asset.mime]||'')
+    if(asset.kind==='sandbox'){
+      // Stable filename prefix, including the complete path and originating message.
+      let h=2166136261
+      for(const c of asset.id) h=Math.imul(h^c.charCodeAt(0),16777619)>>>0
+      return 'sandbox_'+h.toString(16).padStart(8,'0')+'_'+safeFilename(asset.messageId,36)+'__'+raw+extension
+    }
     return `${safeFilename(asset.id,52)}__${raw}${extension}`
   }
   return {
