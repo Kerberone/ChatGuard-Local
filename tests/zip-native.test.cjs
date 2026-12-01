@@ -29,3 +29,17 @@ test('ZIP native: inaccessible asset marks PARZIALE, but text still saved',async
  const res=await send('CREATE',data);assert.equal(res.ok,true);assert.equal(res.complete,false);
  assert.equal(res.files[0].status,'non_recuperato');await send('RELEASE',{token:res.token});
 });
+
+test('ZIP native: generated HTML and JSON are valid artifacts, unexpected HTML is rejected',async()=>{
+ for(const [extension,type] of [['html','text/html'],['json','application/json']]){
+  const send=runner({ok:true,headers:{get(k){return k==='content-type'?type:null}},blob:async()=>new Blob([extension==='json'?'{"ok":true}':'<!doctype html><html></html>'])})
+  const res=await send('CREATE',{...data,assets:[{...data.assets[0],name:'demo.'+extension,filename:'demo.'+extension,kind:'sandbox'}]})
+  assert.equal(res.complete,true)
+  assert.equal(res.files[0].status,'salvato')
+  await send('RELEASE',{token:res.token})
+ }
+ const send=runner({ok:true,headers:{get(k){return k==='content-type'?'text/html':null}},blob:async()=>new Blob(['login'])})
+ const res=await send('CREATE',data)
+ assert.equal(res.complete,false)
+ await send('RELEASE',{token:res.token})
+})

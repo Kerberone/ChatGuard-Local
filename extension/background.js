@@ -173,7 +173,7 @@ async function saveToNative(payload){
 async function resolveAssets(tabId,convId,assets){
   if(!assets.length)return []
   try{
-    const result=await chrome.tabs.sendMessage(tabId,{type:'RESOLVE_ASSETS',conversationId:convId,ids:assets.map(a=>a.id)})
+    const result=await chrome.tabs.sendMessage(tabId,{type:'RESOLVE_ASSETS',conversationId:convId,ids:assets.map(a=>a.id),assets:assets.map(({id,kind,sandboxPath,messageId,messageIds,name,mime})=>({id,kind,sandboxPath,messageId,messageIds,name,mime}))})
     if(!result?.ok)throw new Error(result?.error||'Impossibile ottenere gli allegati')
     const map=new Map((result.assets||[]).map(a=>[a.id,a]))
     return assets.map(a=>({...a,...(map.get(a.id)||{error:'Nessuna risposta per questo file'})}))
@@ -193,8 +193,9 @@ async function saveSnapshot(snapshot,tabId){
     const previous=store[stateKey]||{}
     const destKey=['native',s.folder,s.destinationRevision].join(':')
     const hash=await digest(lib.fingerprintPayload(snapshot))
-    if(previous.destKey===destKey && previous.hash===hash && previous.source===snapshot.source && previous.lastSavedAt &&
-       (previous.complete||snapshot.reason!=='manuale'))
+    // Retry incomplete backups automatically, with a cooldown to avoid writing a ZIP on every page mutation.
+    if(previous.resolverVersion===2 && previous.destKey===destKey && previous.hash===hash && previous.source===snapshot.source && previous.lastSavedAt &&
+       (previous.complete||(snapshot.reason!=='manuale'&&Date.now()-new Date(previous.lastSavedAt).getTime()<15*60*1000)))
       return {ok:true,unchanged:true,complete:!!previous.complete,warning:previous.warning||null,
         title:snapshot.title,count:snapshot.messages.length}
     const count=lib.countConversationalMessages(snapshot.messages)
@@ -240,7 +241,7 @@ async function saveSnapshot(snapshot,tabId){
     if(snapshot.source!=='api')warnings.push('Backup solo DOM: cronologia non completa')
     const complete=!!result.complete&&!decreased
     const warningText=warnings.filter(Boolean).join(' | ')||null
-    const newState={hash,source:snapshot.source,complete,destKey,lastSavedAt:new Date().toISOString(),
+    const newState={resolverVersion:2,hash,source:snapshot.source,complete,destKey,lastSavedAt:new Date().toISOString(),
       lastCount:count,apiCount:snapshot.source==='api'?Math.max(Number(previous.apiCount)||0,count):previous.apiCount,
       lastFile:result.snapshot,assetSavedIds:savedIds,expectedAssets:found.length,
       savedAssets:savedIds.length,missingAssets:missing.length,warning:warningText,title:snapshot.title,

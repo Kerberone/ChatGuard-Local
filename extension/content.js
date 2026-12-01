@@ -68,12 +68,21 @@
       (['chatgpt.com','chat.openai.com'].includes(u.hostname)||u.hostname.endsWith('.oaiusercontent.com')) ? u.href:null }
     catch(_){return null}
   }
-  async function resolveOne(id,conv) {
-    const routes=[
-      `/backend-api/files/download/${encodeURIComponent(id)}?conversation_id=${encodeURIComponent(conv)}&inline=false`,
-      `/backend-api/conversation/${encodeURIComponent(conv)}/attachment/${encodeURIComponent(id)}/download`,
-      `/backend-api/files/${encodeURIComponent(id)}/download`,
-    ]
+  async function resolveOne(asset,conv) {
+    const {id,kind,sandboxPath,messageId,messageIds=[]}=asset
+    const routes=[]
+    if(kind==='sandbox'){
+      if(!messageId||!sandboxPath?.startsWith('/mnt/data/'))return {id,error:'Riferimento sandbox incompleto'}
+      const q=new URLSearchParams({message_id:messageId,sandbox_path:sandboxPath,download_intent:'true'})
+      routes.push(`/backend-api/conversation/${encodeURIComponent(conv)}/interpreter/download?${q}`)
+    }else{
+      const path=encodeURIComponent(id)
+      for(const messageId of messageIds.slice(0,5)){
+        const q=new URLSearchParams({conversation_id:conv,message_id:messageId,inline:'false'})
+        routes.push(`/backend-api/files/download/${path}?${q}`)
+      }
+      routes.push(`/backend-api/files/download/${path}?conversation_id=${encodeURIComponent(conv)}&inline=false`, `/backend-api/conversation/${encodeURIComponent(conv)}/attachment/${path}/download`, `/backend-api/files/${path}/download`)
+    }
     const errors=[]
     const headers=await authHeaders()
     for (const route of routes) {
@@ -85,21 +94,43 @@
         if (type.includes('json')) {
           const data=await response.json()
           const url=safeAssetUrl(data.download_url||data.url||data.file_url)
-          if(url) return {id,url,name:data.file_name||data.filename||'',mime:data.mime_type||''}
-          errors.push('Risposta senza indirizzo di download')
+          if(url && !data.error && data.status!=='error') return {id,url,name:data.file_name||data.filename||asset.name||'',mime:data.mime_type||asset.mime||''}
+          errors.push(data.error_code||data.error_type||'Risposta senza indirizzo di download')
         } else {
-          // Could be a binary response. Signed redirects become response.url.
+          // The offscreen document downloads the signed resource, never using chrome.downloads.
           const redirected=safeAssetUrl(response.url)
           if(redirected && response.redirected) return {id,url:redirected}
-          errors.push('Risposta non riutilizzabile per scaricare il file')
+          // Some endpoints send bytes directly rather than a signed URL. Transfer bounded
+          // direct responses through extension messaging without passing authentication tokens.
+          const expectedHTML=/\.html?$/i.test(asset.name||'')||/^text\/html/i.test(asset.mime||'')
+          if(/text\/html/i.test(type)&&!expectedHTML){errors.push('Ricevuta pagina HTML inattesa');continue}
+          const limit=4*1024*1024
+          if(Number(response.headers.get('content-length')||0)>limit){errors.push('Risposta diretta oltre 4 MB');continue}
+          const blob=await response.blob()
+          if(blob.size>limit){errors.push('Risposta diretta oltre 4 MB');continue}
+          const bytes=new Uint8Array(await blob.arrayBuffer())
+          let binary=''
+          for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192))
+          return {id,data:btoa(binary),mime:type||asset.mime||''}
         }
       } catch(e) {errors.push(friendlyError(e))}
     }
     return {id,url:null,error:errors.join(', ')||'File non accessibile'}
   }
-  async function resolveAssets(ids,conversationId) {
+  async function resolveAssets(assets,conversationId) {
     const out=[]
-    for (const id of ids) out.push(await resolveOne(id,conversationId))
+    // Prioritize generated files (they may expire) and the most recent messages.
+    const ordered=[...assets].reverse().sort((a,b)=>Number(b.kind==='sandbox')-Number(a.kind==='sandbox'))
+    let directBytes=0
+    for(const asset of ordered){
+      if(chatId()!==conversationId){out.push({id:asset.id,error:'Conversazione cambiata durante il backup'});continue}
+      const item=await resolveOne(asset,conversationId)
+      if(item.data){
+        directBytes+=item.data.length
+        if(directBytes>16*1024*1024){out.push({id:asset.id,error:'Limite trasferimento diretto raggiunto'});continue}
+      }
+      out.push(item)
+    }
     return out
   }
   chrome.runtime.onMessage.addListener((message,sender,respond)=>{
@@ -109,7 +140,7 @@
     }
     if (message?.type==='RESOLVE_ASSETS') {
       if (!chatId()||message.conversationId!==chatId()) {respond({ok:false,error:'Conversazione cambiata durante il backup'});return false}
-      resolveAssets(message.ids||[],chatId()).then(assets=>respond({ok:true,assets}))
+      resolveAssets(message.assets||(message.ids||[]).map(id=>({id})),chatId()).then(assets=>respond({ok:true,assets}))
         .catch(e=>respond({ok:false,error:friendlyError(e)}))
       return true
     }

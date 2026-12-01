@@ -8,23 +8,60 @@
       (u.hostname==='chatgpt.com'||u.hostname==='chat.openai.com'||u.hostname.endsWith('.oaiusercontent.com'));}
     catch(_){return false}
   }
+  // Local extension cache preserves successfully retrieved bytes across snapshots,
+  // even when a temporary server link later expires. Never makes a network request.
+  async function assetCache(){
+    try{return typeof caches!=='undefined'?await caches.open('chatguard-assets-v1'):null}
+    catch(_){return null}
+  }
+  function cacheKey(conversationId,id){
+    return 'https://chatguard-cache.invalid/v1/'+encodeURIComponent(conversationId)+'/'+encodeURIComponent(id)
+  }
+  function expectedType(asset,mime){
+    if(/text\/html/i.test(mime))return /\.html?$/i.test(asset.name||asset.filename||'')||/^text\/html/i.test(asset.mime||'')
+    if(/application\/json/i.test(mime))return /\.json$/i.test(asset.name||asset.filename||'')||/^application\/json/i.test(asset.mime||'')
+    return true
+  }
   async function createBundle(payload){
     const files=[],entries=[];let total=0;
+    const cache=await assetCache()
     const add=(name,blob)=>{entries.push({name,blob});total+=blob.size};
     for(const asset of payload.assets||[]){
       const f={id:asset.id,filename:asset.filename,path:`allegati/${asset.filename}`,
-        messageIds:asset.messageIds||[],status:'non_recuperato',reason:''};
+        messageIds:asset.messageIds||[],kind:asset.kind||'allegato',sandboxPath:asset.sandboxPath||null,status:'non_recuperato',reason:''};
       try {
-        if(!asset.url||!allowed(asset.url))throw new Error(asset.error||'Nessun link scaricabile valido');
-        const response=await fetch(asset.url,{credentials:'include',redirect:'follow',cache:'no-store'});
-        if(!response.ok)throw new Error(`Il server non ha restituito l'allegato (HTTP ${response.status})`);
-        const length=Number(response.headers.get('content-length')||0);
-        if(length>MAX_ASSET)throw new Error('Allegato oltre 128 MB: non inserito nel backup ZIP');
-        const mime=response.headers.get('content-type')||'';
-        if(/text\/html|application\/json/i.test(mime))throw new Error('Ricevuta una pagina o un errore invece del file originale');
-        const blob=await response.blob();
-        if(!blob.size)throw new Error('Allegato vuoto');
+        const key=payload.manifest.conversationId?cacheKey(payload.manifest.conversationId,asset.id):null
+        let blob=null
+        if(cache&&key){
+          try{const hit=await cache.match(key);if(hit){blob=await hit.blob();f.recoveredFrom='cache_locale'}}catch(_){}
+        }
+        if(!blob){
+          if(asset.data!==undefined){
+            if(typeof asset.data!=='string'||asset.data.length>6*1024*1024)throw new Error('Trasferimento diretto non valido')
+            blob=new Blob([Uint8Array.from(atob(asset.data),c=>c.charCodeAt(0))],{type:asset.mime||''})
+            if(!expectedType(asset,blob.type))throw new Error('Tipo di file inatteso')
+          }else{
+            if(!asset.url||!allowed(asset.url))throw new Error(asset.error||'Nessun link scaricabile valido');
+            const response=await fetch(asset.url,{credentials:'include',redirect:'follow',cache:'no-store'});
+            if(!response.ok)throw new Error(`Il server non ha restituito l'allegato (HTTP ${response.status})`);
+            if(response.url&&!allowed(response.url))throw new Error('Destinazione download non autorizzata')
+            const length=Number(response.headers.get('content-length')||0);
+            if(length>MAX_ASSET)throw new Error('Allegato oltre 128 MB: non inserito nel backup ZIP');
+            const mime=response.headers.get('content-type')||'';
+            if(!expectedType(asset,mime))throw new Error('Ricevuta una pagina o un errore invece del file originale');
+            blob=await response.blob()
+            // Reject a known error envelope even when the expected artifact is JSON.
+            if(/application\/json/i.test(mime)&&blob.size<1024*1024){
+              let value
+              try{value=JSON.parse(await blob.text())}catch(_){}
+              if(value?.status==='error'&&(value.error_code||value.error_type))throw new Error('Risposta di errore al posto del file JSON')
+            }
+          }
+        }
         if(blob.size>MAX_ASSET||total+blob.size>MAX_TOTAL)throw new Error('Limite massimo degli allegati in uno ZIP raggiunto');
+        if(cache&&key&&!f.recoveredFrom){
+          try{await cache.put(key,new Response(blob))}catch(_){}
+        }
         add(f.path,blob);f.size=blob.size;f.status='salvato';
       } catch(err){f.reason=String(err?.message||err)}
       files.push(f);
