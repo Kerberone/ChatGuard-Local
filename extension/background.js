@@ -173,10 +173,17 @@ async function saveToNative(payload){
 async function resolveAssets(tabId,convId,assets){
   if(!assets.length)return []
   try{
-    const result=await chrome.tabs.sendMessage(tabId,{type:'RESOLVE_ASSETS',conversationId:convId,ids:assets.map(a=>a.id),assets:assets.map(({id,kind,sandboxPath,messageId,messageIds,name,mime})=>({id,kind,sandboxPath,messageId,messageIds,name,mime}))})
+    let cachedIds=new Set()
+    try{
+      const cached=await zipMessage('CACHED',{conversationId:convId,ids:assets.map(a=>a.id)})
+      if(cached?.ok)cachedIds=new Set(cached.ids||[])
+    }catch(_){}
+    const missing=assets.filter(a=>!cachedIds.has(a.id))
+    if(!missing.length)return assets
+    const result=await chrome.tabs.sendMessage(tabId,{type:'RESOLVE_ASSETS',conversationId:convId,ids:missing.map(a=>a.id),assets:missing.map(({id,kind,sandboxPath,messageId,messageIds,name,mime})=>({id,kind,sandboxPath,messageId,messageIds,name,mime}))})
     if(!result?.ok)throw new Error(result?.error||'Impossibile ottenere gli allegati')
     const map=new Map((result.assets||[]).map(a=>[a.id,a]))
-    return assets.map(a=>({...a,...(map.get(a.id)||{error:'Nessuna risposta per questo file'})}))
+    return assets.map(a=>cachedIds.has(a.id)?a:({...a,...(map.get(a.id)||{error:'Nessuna risposta per questo file'})}))
   }catch(e){return assets.map(a=>({...a,error:friendly(e)}))}
 }
 async function saveSnapshot(snapshot,tabId){

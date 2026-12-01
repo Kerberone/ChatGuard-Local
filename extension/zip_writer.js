@@ -17,6 +17,15 @@
   function cacheKey(conversationId,id){
     return 'https://chatguard-cache.invalid/v1/'+encodeURIComponent(conversationId)+'/'+encodeURIComponent(id)
   }
+  async function cachedAssets(payload){
+    const cache=await assetCache(),ids=[]
+    if(cache&&payload.conversationId){
+      for(const id of payload.ids||[]){
+        try{if(await cache.match(cacheKey(payload.conversationId,id)))ids.push(id)}catch(_){}
+      }
+    }
+    return {ok:true,ids}
+  }
   function expectedType(asset,mime){
     if(/text\/html/i.test(mime))return /\.html?$/i.test(asset.name||asset.filename||'')||/^text\/html/i.test(asset.mime||'')
     if(/application\/json/i.test(mime))return /\.json$/i.test(asset.name||asset.filename||'')||/^application\/json/i.test(asset.mime||'')
@@ -104,6 +113,7 @@
   chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if(message?.to!=='CHATGUARD_ZIP')return false;
     const work=message.op==='CREATE'?createBundle(message.payload)
+      :message.op==='CACHED'?cachedAssets(message.payload)
       :message.op==='READ'?readChunk(message.payload)
       :message.op==='RELEASE'?Promise.resolve(release(message.payload.token))
       :Promise.resolve({ok:false,error:'Operazione ZIP sconosciuta'});
